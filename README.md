@@ -120,4 +120,161 @@ python src/infer_local.py --model models/ids_model.joblib --sample data/sample_f
 
 Below are sample deployment options.
 
-### Option A — SageMaker Training + SageMaker Endpo
+### Option A — SageMaker Training + SageMaker Endpoint
+
+1. Upload dataset to S3: `s3://<bucket>/datasets/ids/`
+2. Use SageMaker training job (or `sagemaker` Python SDK) to train and push model artifact to S3.
+3. Create SageMaker real-time endpoint for inference or use batch transform for batch scoring.
+
+**Pros**: Managed training and scaling.
+**Cons**: Higher cost if constantly running endpoints.
+
+### Option B — Lambda for Real-time Scoring
+
+1. Package inference code and saved model into a zip or container image.
+2. Deploy to Lambda (or Lambda container from ECR) with sufficient memory.
+3. Add API Gateway for external calls or Kinesis trigger for streaming events.
+
+**Pros**: Very low latency for low throughput, pay-per-use.
+**Cons**: /tmp storage and memory limits, cold start.
+
+### Infrastructure Snippets
+
+* Upload model to S3:
+
+```bash
+aws s3 cp models/ids_model.joblib s3://<bucket>/models/ids_model.joblib
+```
+
+* Create Lambda (zip method):
+
+```bash
+zip -r function.zip handler.py requirements.txt models/ids_model.joblib
+aws lambda create-function --function-name ids-infer \
+  --runtime python3.9 --handler handler.lambda_handler --zip-file fileb://function.zip \
+  --role arn:aws:iam::123456789012:role/lambda-exec-role
+```
+
+---
+
+## Data Collection & Preprocessing
+
+* Supported input types: PCAP-derived flows, NetFlow/IPFIX, Suricata/Eve logs, system logs, CloudTrail, VPC flow logs
+* Common preprocessing steps:
+
+  * Flow aggregation (5s / 60s windows)
+  * Feature extraction (byte counts, packet counts, duration, flags, entropy)
+  * Categorical encoding (protocols, ports)
+  * Scaling/normalization (RobustScaler / StandardScaler)
+  * Handling class imbalance: upsampling, SMOTE, class weights
+
+Files:
+
+* `src/preprocess.py` — read raw logs -> produce feature table (Parquet/CSV)
+* `notebooks/feature_exploration.ipynb` — EDA
+
+---
+
+## Model Training & Evaluation
+
+* Example models provided:
+
+  * Supervised: RandomForest, XGBoost, LogisticRegression
+  * Unsupervised: IsolationForest, OneClassSVM, Autoencoders (PyTorch/Keras)
+
+Training example (local):
+
+```bash
+python src/train.py --data data/processed/flows.parquet --model-output models/ids_model.joblib --model xgboost
+```
+
+Evaluation metrics:
+
+* Classification: precision, recall, F1-score, ROC-AUC
+* Anomaly detection: precision@k, ROC-AUC (if labels available), false positive rate
+
+Save model with `joblib` or `pickle` and upload artifact to S3.
+
+---
+
+## Serving / Inference
+
+### Lambda handler (simplified)
+
+```python
+# handler.py
+import joblib, json
+model = joblib.load('/opt/models/ids_model.joblib')
+
+def lambda_handler(event, context):
+    payload = json.loads(event['body'])
+    features = payload['features']
+    y_hat = model.predict([features])
+    return {'statusCode':200,'body':json.dumps({'prediction': int(y_hat[0])})}
+```
+
+Mount model into `/opt` via Lambda layers for better packaging.
+
+### SageMaker endpoint (inference script)
+
+* Provide `inference.py` with `model_fn`, `input_fn`, `predict_fn`, `output_fn` compatible with SageMaker.
+
+---
+
+## Monitoring & Logging
+
+* Send logs & metrics to CloudWatch
+* Use CloudWatch Alarms for detection rate spikes or elevated false positives
+* Store scored outputs in S3 / DynamoDB for auditing
+* Optional: integrate with SIEMs (Splunk, ElasticSearch)
+
+---
+
+## Security Considerations
+
+* Use least privilege IAM roles for Lambda / SageMaker.
+* Encrypt data at rest (S3 SSE) and in transit (HTTPS endpoints).
+* Rotate credentials and use AWS Secrets Manager for sensitive configs.
+* Sanitize and validate incoming payloads to inference endpoints to prevent injection attacks.
+
+---
+
+## Cost Considerations
+
+* SageMaker endpoints incur continuous costs. Use multi-model endpoints, autoscaling, or serverless endpoints to save cost.
+* Lambda is cost-effective for sporadic traffic but might not fit high-throughput needs.
+* Use S3 lifecycle rules for old artifacts.
+
+---
+
+## Troubleshooting
+
+* `Model not found` on Lambda: ensure model is included or use Layer/ECR.
+* High false positives: tune thresholds, retrain with updated labeled data, or use ensemble methods.
+* Cold starts: provisioned concurrency (Lambda) or keep small SageMaker instance warm.
+
+---
+
+## Contributing
+
+Contributions welcome.
+
+* Fork the repo
+* Create a feature branch
+* Submit PR with tests and documentation
+
+---
+
+## License & Contact
+
+* License: MIT (change as needed)
+* Maintainer: *Your Name* — `you@example.com`
+
+---
+
+### Useful Commands & References
+
+* AWS CLI: [https://docs.aws.amazon.com/cli/latest/](https://docs.aws.amazon.com/cli/latest/)
+* Boto3: [https://boto3.amazonaws.com/](https://boto3.amazonaws.com/)
+* SageMaker examples: [https://github.com/aws/amazon-sagemaker-examples](https://github.com/aws/amazon-sagemaker-examples)
+
